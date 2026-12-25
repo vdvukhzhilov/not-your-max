@@ -1,0 +1,1004 @@
+desc:NYM - Not Your Max
+tags: dynamics saturation limiter stereo
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+slider1:28<0,100,0.1>-Push (%)
+slider2:12<0,100,0.1>-Harmonics (%)
+slider3:10<0,100,0.1>-Dimension (%)
+slider4:0<-100,100,0.1>-Focus
+slider5:0<0,2,1{Pure,Grit,Warm}>-Character
+slider6:0<-24,24,0.1>-Input (dB)
+slider7:0<-24,12,0.1>-Output (dB)
+slider8:-1<-60,0,0.01>-Out Max (dBFS)
+slider9:1<0,2,1{1x,2x,4x}>-Oversampling
+slider10:0<0,1,1{Minimum,Linear}>-Focus phase
+slider11:0<0,1,1{Stereo,Mono}>-Channels
+slider12:1<0,1,1{Independent,Linked}>-Stereo link
+slider13:0<0,2,1{Off,24 bit,16 bit}>-Dither
+slider14:0<0,1,1{Active,Bypass}>-Bypass
+slider15:1<0,1,1{Spectrum,Waveform}>-Display
+
+@init
+gfx_ext_retina=1;
+ext_gr_meter=0;
+ext_tail_size=-1;
+dbk=log(10)/20;
+function db(x) ( log(max(0.000000001,x))/dbk; );
+
+function amp(d) ( exp(dbk*d); );
+
+function bound(v,lo,hi) ( min(hi,max(lo,v)); );
+
+function coef(t) ( 1-exp(-1/(t*srate)); );
+
+smooth=coef(0.008);
+fast_a=coef(0.0015); fast_r=coef(0.052);
+slow_a=coef(0.022); slow_r=coef(0.195);
+rel=coef(0.070);
+dc_a=1-exp(-2*$pi*8/srate);
+focus_a=1-exp(-2*$pi*1050/srate);
+side_a=1-exp(-2*$pi*155/srate);
+span=min(512,max(2,floor(srate*0.319/1050+0.5)));
+look=min(4095,max(8,ceil(srate*0.0015)));
+meter_fall=exp(-1/(srate*0.32));
+hist=50000;
+bucketlen=floor(srate/10);
+memset(0,0,51000);
+limL.g=limR.g=1;
+memset(24000,1,look+1);
+memset(29000,1,look+1);
+limL.total=limR.total=look+1;
+inited=0;
+
+visCount=visBin=visN=visHi=visLo=visEnergy=0;
+visStride=max(1,floor(srate*0.004+0.5));
+visSize=srate<=32000 ? 2048 : srate<=64000 ? 4096 : srate<=128000 ? 8192 : 16384;
+visRate=srate;
+visWindow=229376; visFFT=196608; visPower=245760; visTrace=256000;
+visReady=visSeen=visBlend=visTop=visLast=visUpdated=0;
+memset(visTrace,0,4096); memset(52000,0,3072);
+
+function tone(x,m) instance(z,sa,sb,idx) local(low,mid) (
+  linear ? (
+    sa+=x-m[idx]; m[idx]=x;
+    idx+=1; idx>=span ? idx=0;
+    mid=m[idx];
+    sb+=sa-m[512+idx]; m[512+idx]=sa;
+    low=sb/(span*span);
+  ) : (
+    mid=x; z+=focus_a*(x-z); low=z;
+  );
+  low*lo_gain+(mid-low)*hi_gain;
+);
+
+function detect(x) instance(env,power) local(a,b) (
+  a=abs(x); b=x*x;
+  env+=(a>env ? fast_a : fast_r)*(a-env);
+  power+=(b>power ? slow_a : slow_r)*(b-power);
+
+  0.5*db(1+power*slow_sens)*0.46 + 0.5*db(1+env*env*fast_sens)*0.36;
+);
+
+j=0; norm=0;
+loop(8,
+  d=15-2*j;
+  w=0.42+0.5*cos($pi*d/16)+0.08*cos(2*$pi*d/16);
+  j[0]=w*sin($pi*d/2)/($pi*d);
+  norm+=j[0]*4;
+  j+=1;
+);
+j=0; loop(8,j[0]/=norm; j+=1;);
+
+function half(m) (
+  (m[0]+m[15])*0[0]+(m[1]+m[14])*0[1]+(m[2]+m[13])*0[2]+(m[3]+m[12])*0[3]+
+  (m[4]+m[11])*0[4]+(m[5]+m[10])*0[5]+(m[6]+m[9])*0[6]+(m[7]+m[8])*0[7];
+);
+
+function up(x,m) instance(p,even,odd) local(a) (
+  p=(p-1)&15; a=m+p;
+  a[0]=a[16]=x;
+  even=a[8]; odd=2*half(a);
+);
+
+function down(e,o,m) instance(q) local(a,b,v) (
+  q=(q-1)&15; a=m+q; b=a+32;
+  a[0]=a[16]=e;
+  v=0.5*a[8]+half(b+1);
+  b[0]=b[16]=o;
+  v;
+);
+
+function delta(x) local(u,y,t,r) (
+  u=x*inverse_max;
+  y=u;
+  harm>0.000001 ? (
+    t=u*sat_drive;
+    flavor==0 ? r=t/sqrt(1+t*t) :
+    flavor==1 ? r=bound(t,-1,1) : (
+      r=t/sqrt(1+t*t);
+      r+=0.19*r*r;
+    );
+    y+=harm*(r*sat_norm-u);
+  );
+  abs(y)>0.78 ? (
+    t=(abs(y)-0.78)/0.22;
+    y+=clipmix*(sign(y)*(0.78+0.22*t/sqrt(1+t*t))-y);
+  );
+  (y-u)*ceiling;
+);
+
+function inner(x,m) (
+  this.b.up(x,m);
+  this.c.down(delta(this.b.even),delta(this.b.odd),m+32);
+);
+
+function color(x,m) instance(dc,di) local(e,o,r,dry) (
+  quality ? (
+    this.a.up(x,m);
+    quality==2 ? (
+      e=this.inner(this.a.even,m+96);
+      o=this.inner(this.a.odd,m+96);
+    ) : (
+      e=delta(this.a.even); o=delta(this.a.odd);
+    );
+    r=this.dn.down(e,o,m+32);
+  ) : r=delta(x);
+  m[208+di]=x;
+  dry=m[208+((di-osdelay)&31)]; di=(di+1)&31;
+  dc+=dc_a*(r-dc);
+  dry+r-dc;
+);
+
+function limit(pk,m) instance(g,hold,total) local(t,at) (
+  t=ceiling/max(ceiling,pk);
+  t<=g ? (g=t; hold=look;) :
+  hold>0 ? hold-=1 : g=min(t,g+rel*(1-g));
+  at=m+pos;
+  total+=g-at[0]; at[0]=g;
+  bound(total/(look+1),0,1);
+);
+
+function quant(x) local(k) (
+  k=floor(x*levels+rand(1)-rand(1)+0.5);
+  bound(k,-qmax,min(qmax,levels-1))/levels;
+);
+
+function latency() (
+  quality=floor(slider9+0.5);
+  linear=slider10>0.5;
+  osdelay=quality==2 ? 24 : quality==1 ? 16 : 0;
+  pdc_delay=look+osdelay+linear*(span-1);
+  pdc_bot_ch=0; pdc_top_ch=2;
+);
+
+@slider
+latency();
+
+@block
+latency();
+ext_gr_meter=-gr_meter;
+aim_in=amp(slider6); aim_out=amp(slider7);
+aim_push=slider1/100; aim_harm=slider2/100;
+aim_dim=slider3/100; aim_hi=amp(slider4*0.045); aim_lo=1/aim_hi;
+aim_mono=slider11>0.5; aim_bypass=slider14>0.5;
+linked=slider12>0.5; flavor=floor(slider5+0.5);
+ceiling=amp(slider8); inverse_max=1/ceiling;
+slow_sens=10^(1.8)*inverse_max*inverse_max;
+fast_sens=10^(0.65)*inverse_max*inverse_max;
+levels=slider13==2 ? 32768 : slider13==1 ? 8388608 : 0;
+qmax=floor(ceiling*levels);
+!inited ? (
+  input=aim_in; output=aim_out; push=aim_push; harm=aim_harm;
+  width=aim_dim; hi_gain=aim_hi; lo_gain=aim_lo;
+  mono=aim_mono; bypass_mix=aim_bypass;
+  inited=1;
+);
+
+@sample
+input+=smooth*(aim_in-input); output+=smooth*(aim_out-output);
+push+=smooth*(aim_push-push); harm+=smooth*(aim_harm-harm);
+width+=smooth*(aim_dim-width); hi_gain+=smooth*(aim_hi-hi_gain);
+lo_gain+=smooth*(aim_lo-lo_gain); mono+=smooth*(aim_mono-mono);
+bypass_mix+=smooth*(aim_bypass-bypass_mix);
+abs(aim_bypass-bypass_mix)<0.000001 ? bypass_mix=aim_bypass;
+
+raw=max(abs(spl0),abs(spl1));
+in_meter=max(raw,in_meter*meter_fall);
+hist[slot]=max(raw,hist[slot]);
+age+=1;
+age>=bucketlen ? (
+  age=0; slot=(slot+1)%61; hist[slot]=0;
+);
+drypos=(drypos+1)&8191; readpos=(drypos-pdc_delay)&8191;
+33000[drypos]=spl0; 41200[drypos]=spl1;
+dryL=33000[readpos]; dryR=41200[readpos];
+
+midin=(spl0+spl1)*0.5; sidein=(spl0-spl1)*0.5*(1-mono);
+l=tl.tone(input*(midin+sidein),1024);
+r=tr.tone(input*(midin-sidein),2048);
+redL=dl.detect(l); redR=dr.detect(r);
+linked ? redL=redR=max(redL,redR);
+l*=amp(push*(15-redL)); r*=amp(push*(15-redR));
+sat_drive=1+harm*(flavor==0 ? 1.6 : flavor==1 ? 4.5 : 3.2);
+sat_norm=1/sqrt(sat_drive);
+clipmix=min(1,push*1.6);
+l=cl.color(l,3200); r=cr.color(r,3600);
+
+side=(l-r)*0.5;
+side_low+=side_a*(side-side_low);
+extra=(side-side_low)*width*0.85;
+l=(l+extra)*output; r=(r-extra)*output;
+pkL=abs(l); pkR=abs(r);
+linked ? pkL=pkR=max(pkL,pkR);
+gl=limL.limit(pkL,24000); gr=limR.limit(pkR,29000);
+gr_meter=max(push*max(redL,redR)-db(min(gl,gr)),gr_meter*meter_fall);
+10000[pos]=l; 15000[pos]=r;
+pos+=1; pos>look ? pos=0;
+l=bound(10000[pos]*gl,-ceiling,ceiling);
+r=bound(15000[pos]*gr,-ceiling,ceiling);
+levels ? (l=quant(l); r=mono==1 ? l : quant(r););
+spl0=l*(1-bypass_mix)+dryL*bypass_mix;
+spl1=r*(1-bypass_mix)+dryR*bypass_mix;
+out_meter=max(max(abs(spl0),abs(spl1)),out_meter*meter_fall);
+
+visPos=visCount&65535;
+65536[visPos]=spl0;
+131072[visPos]=spl1;
+visCount+=1;
+visHi=max(visHi,max(spl0,spl1));
+visLo=min(visLo,min(spl0,spl1));
+visEnergy+=0.5*(spl0*spl0+spl1*spl1);
+visN+=1;
+visN>=visStride ? (
+  52000[visBin]=visHi; 53024[visBin]=visLo;
+  54048[visBin]=visEnergy/visN;visEnergy=0;
+  visBin=(visBin+1)&1023;
+  visN=visHi=visLo=0;
+);
+
+@gfx 840 520
+
+function ink(c) ( gfx_set(((c>>16)&255)/255,((c>>8)&255)/255,(c&255)/255,1); );
+
+function blend(c,d,t) local(k) (
+  k=1-t;
+  (floor(((c>>16)&255)*k+((d>>16)&255)*t+0.5)<<16)+
+  (floor(((c>>8)&255)*k+((d>>8)&255)*t+0.5)<<8)+
+  floor((c&255)*k+(d&255)*t+0.5);
+);
+
+function box(x,y,w,h,c) ( ink(c); gfx_rect(ox+x*sc,oy+y*sc,w*sc,h*sc); );
+
+function line(x,y,xx,yy,c) ( ink(c); gfx_line(ox+x*sc,oy+y*sc,ox+xx*sc,oy+yy*sc,1); );
+
+function disc(x,y,r,c) ( ink(c); gfx_circle(ox+x*sc,oy+y*sc,r*sc,1,1); );
+
+function stroke(x,y,xx,yy,r,c) local(dx,dy,n,i) (
+  dx=xx-x; dy=yy-y; n=max(1,ceil(sqrt(dx*dx+dy*dy)*sc)); i=0;
+  ink(c); loop(n+1,
+    gfx_circle(ox+(x+dx*i/n)*sc,oy+(y+dy*i/n)*sc,r*sc,1,1);
+    i+=1;
+  );
+);
+
+function tile(x,y,w,h,r,c) local(top,left,right,bot,radius,i,dx,f) (
+  top=floor(oy+y*sc+0.5); bot=floor(oy+(y+h)*sc+0.5);
+  left=floor(ox+x*sc+0.5); right=floor(ox+(x+w)*sc+0.5);
+  radius=min(floor(r*sc+0.5),min(floor((bot-top)/2),floor((right-left)/2)));
+  ink(c);
+  gfx_rect(left,top+radius,right-left,bot-top-2*radius);
+  i=0;
+  loop(max(0,radius),
+    f=radius-i-0.5;
+    dx=floor(radius-sqrt(radius*radius-f*f)+0.5);
+    gfx_rect(left+dx,top+i,right-left-2*dx,1);
+    gfx_rect(left+dx,bot-1-i,right-left-2*dx,1);
+    i+=1;
+  );
+);
+
+function bezel(x,y,w,h,r,c,s) (
+  tile(x,y,w,h,r,s); tile(x+1,y+1,w-2,h-2,r-1,c);
+);
+
+function grad(x,y,w,h,c,d) local(k) (
+  ink(c); k=1/max(1,h*sc);
+  gfx_gradrect(ox+x*sc,oy+y*sc,w*sc,h*sc,gfx_r,gfx_g,gfx_b,1,0,0,0,0,
+               (((d>>16)&255)/255-gfx_r)*k,(((d>>8)&255)/255-gfx_g)*k,((d&255)/255-gfx_b)*k,0);
+);
+
+function label(x,y,w,str,font,c,align) local(tw,th) (
+  gfx_setfont(font); ink(c); gfx_measurestr(str,tw,th);
+  gfx_x=floor(ox+x*sc+align*(w*sc-tw)+0.5); gfx_y=floor(oy+y*sc-th*0.5+0.5);
+  gfx_drawstr(str);
+);
+
+function over(x,y,w,h) ( mx>=x && mx<x+w && my>=y && my<y+h; );
+
+function arrow(x,y,d,c) (
+  d==0 ? (
+    stroke(x-3.5,y-1.6,x,y+1.6,0.8,c); stroke(x,y+1.6,x+3.5,y-1.6,0.8,c);
+  ) : (
+    stroke(x-2*d,y-4,x+2*d,y,0.85,c); stroke(x+2*d,y,x-2*d,y+4,0.85,c);
+  );
+);
+
+function setparam(id,v,done) local(mask) (
+  slider(id)=v;
+  mask=2^(id-1);
+  slider_automate(mask);
+  done ? slider_automate(mask,1);
+);
+
+function drag(id,x,y,w,h,lo,hi,reset,step) local(hot,speed,change) (
+  hot=over(x,y,w,h);
+  speed=(mouse_cap&8) ? 0.1 : 1;
+  hot && pressed ? (
+    now-lasttime<0.32 && lastid==id ? (
+      setparam(id,reset,1); lastid=0; grabbed=0;
+    ) : (
+      grabbed=id; prevy=my; prevx=mx; fine=slider(id);
+      lasttime=now; lastid=id;
+    );
+  );
+  grabbed==id ? (
+    downmouse ? (
+      change=(prevy-my+mx-prevx)*speed*(hi-lo)/230;
+      prevy=my; prevx=mx;
+      change!=0 ? (
+        fine=bound(fine+change,lo,hi);
+        setparam(id,floor(fine/step+0.5)*step,0);
+      );
+    ) : ( slider_automate(2^(id-1),1); grabbed=0; );
+  );
+  hot && mouse_wheel!=0 && !grabbed ? (
+    change=sign(mouse_wheel)*speed*(hi-lo)*0.01;
+    setparam(id,bound(floor((slider(id)+change)/step+0.5)*step,lo,hi),1);
+  );
+  hot || grabbed==id;
+);
+
+function patch(i,str,a,b,c,d,e) (
+  loading==i ? (
+    slider1=a; slider2=b; slider3=c; slider4=d; slider5=e;
+    slider_automate(31); slider_automate(31,1);
+  );
+  slider1==a && slider2==b && slider3==c && slider4==d && slider5==e ? (
+    patchno=i; patchname=str;
+  );
+);
+
+function bank(n) (
+  loading=n; patchno=0; patchname="Custom";
+  patch(1,"Default",28,12,10,0,0);
+  patch(2,"Clean start",0,0,0,0,0);
+  patch(3,"Mix glue",21,9,12,3,0);
+  patch(4,"Drum punch",46,27,14,6,1);
+  patch(5,"Bass weight",32,38,0,-13,2);
+  patch(6,"Vocal presence",30,18,0,16,0);
+  patch(7,"Wide guitars",18,19,43,9,2);
+  patch(8,"Parallel crush",82,56,20,-8,1);
+);
+
+function noise(n) (
+  seed=(seed*16807)%2147483647;
+  n*seed/2147483647;
+);
+
+function fleck(x,y,r,c,a) (
+  ink(c); gfx_a=a;
+  gfx_circle(ox+x*sc,oy+y*sc,r*sc,1,1);
+);
+
+function patina(x,y,w,h,n) local(c) (
+  loop(n,
+    c=noise(1)<0.52 ? 0x02030A : 0xBCDCE3;
+    ink(c); gfx_a=(c==0x02030A ? 0.41 : 0.16)*noise(1)^2;
+    gfx_rect(ox+(x+noise(w))*sc,oy+(y+noise(h))*sc,max(1,sc*0.52),max(1,sc*0.48));
+  );
+  gfx_a=1;
+);
+
+function cut(x,y,a,b,c,d,e,f,g,h) (
+  gfx_triangle(x+a*sc,y+b*sc,x+c*sc,y+d*sc,x+e*sc,y+f*sc,x+g*sc,y+h*sc);
+);
+
+function scrap(x,y,w,h,ang,c,str,font) local(i,j,k,v,tw,th,dst,pad,bw,bh) (
+  dst=gfx_dest; pad=14;
+  bw=ceil((w+pad*2)*sc); bh=ceil((h+pad*2)*sc);
+  gfx_setimgdim(3,-1,-1); gfx_setimgdim(3,bw,bh); gfx_dest=3;
+  gfx_mode=0;
+  ink(0x000000); gfx_a=0.56; gfx_rect((pad+1)*sc,(pad+2)*sc,w*sc,h*sc);
+  ink(c); gfx_rect(pad*sc,pad*sc,w*sc,h*sc);
+  i=0;
+  loop(ceil(w*sc),
+    j=0; loop(2,
+      ink(noise(1)>0.88 ? 0xFFF7DB : c);
+      gfx_rect(pad*sc+i,(pad+j*h-0.8*noise(1))*sc,1,1.8*sc);
+      j+=1;
+    );i+=1;
+  );
+  i=0;
+  loop(ceil(h*sc),
+    j=0;loop(2,
+      ink(noise(1)>0.92 ? 0xFFF7DB : c);
+      gfx_rect((pad+j*w-noise(1))*sc,pad*sc+i,2*sc,1);
+      j+=1;
+    );i+=1;
+  );
+  ink(0x080B10);
+  font==6 ? (
+    gfx_setfont(font); gfx_measurestr(str,tw,th);
+    gfx_x=floor((bw-tw)/2); gfx_y=floor((bh-th)/2-0.6*sc);
+    gfx_drawstr(str);
+  ) : (
+    k=bw/2;v=bh/2;
+    font==1 ? (
+      cut(k,v,-14,-16,-6,-16,-6,16,-14,16);
+      cut(k,v,-14,-16,-6,-16,14,16,6,16);
+      cut(k,v,6,-16,14,-16,14,16,6,16);
+    ) : font==2 ? (
+      cut(k,v,-16,-16,-6,-16,4,0,-4,4);
+      cut(k,v,6,-16,16,-16,4,4,-4,0);
+      cut(k,v,-4,-1,4,-1,4,16,-4,16);
+    ) : (
+      cut(k,v,-17,-16,-10,-16,-10,16,-17,16);
+      cut(k,v,10,-16,17,-16,17,16,10,16);
+      cut(k,v,-12,-16,-6,-16,3,16,-3,16);
+      cut(k,v,6,-16,12,-16,3,16,-3,16);
+    );
+  );
+  loop(w*h*0.38,
+    ink(noise(1)>0.6 ? 0xFFFAEA : 0x302320); gfx_a=noise(0.18);
+    gfx_rect((pad+noise(w))*sc,(pad+noise(h))*sc,max(1,sc*0.46),max(1,sc*0.46));
+  );
+  gfx_dest=dst; gfx_a=1;
+  gfx_x=ox+(x-pad)*sc;gfx_y=oy+(y-pad)*sc;
+  gfx_blit(3,1,ang);
+);
+
+function logo() (
+  scrap(30,13,39,44,-0.16,0xF5E9CE,"N",1);
+  scrap(69,8,35,43,0.135,rose,"Y",2);
+  scrap(103,12,43,43,-0.066,teal,"M",3);
+  scrap(152,23,105,19,-0.116,0xF4E8CF,"NOT YOUR MAX",6);
+);
+
+function spray(x,y,c,size) local(i,j,d,t,r,u,v) (
+  j=-6;loop(13,
+    i=-8;loop(17,
+      d=sqrt(i*i*0.65+j*j);u=x+i*4;v=y+j*4;
+      d<6 && u>4 && u<836 && v>4 && v<516 ?
+        fleck(u,v,1.24*(1-d/7),c,(1-d/7)*0.63);
+      i+=1;
+    );j+=1;
+  );
+  loop(115,
+    t=noise(2*$pi); d=size*noise(1)^1.55;
+    u=x+d*cos(t);v=y+d*sin(t);
+    u>4 && u<836 && v>4 && v<516 ? (
+      r=0.28+noise(1)^6*1.5;
+      fleck(u,v,r,c,noise(0.78)+0.15);
+      r>1.3 ? fleck(u+1.2,v-0.6,0.85,c,0.76);
+    );
+  );
+  gfx_a=1;
+);
+
+function seam(x,y,w,h) local(t,a,b) (
+  box(x,y,max(w,0.65),max(h,0.65),0x6E7D7D);
+  loop((w+h)*0.86,
+    t=noise(1); a=x+w*t;b=y+h*t;
+    fleck(a+noise(1.7)-0.85,b+noise(1.7)-0.85,0.22+noise(1)^5,0xE2D6BD,noise(0.8));
+  );gfx_a=1;
+);
+
+function screw(x,y) (
+  disc(x,y,6,0x627076);disc(x,y+0.4,5.6,0x03080A);
+  disc(x,y,4.7,0x29383C);disc(x,y-0.5,4,0x536064);
+  stroke(x-2.6,y-2,x+2.6,y+2,1,0x05080A);
+  stroke(x+2,y-2.6,x-2,y+2.6,1,0x05080A);
+);
+
+function hardware(x,y) local(i,a,b,q,c,n,s,r,f,u,v) (
+  i=0;loop(22,
+    fleck(x,y+7,64-i*0.88,0x000105,0.088);
+    i+=1;
+  );
+  i=0;n=ceil(300*sc);
+  loop(n+1,
+    a=-2.38+4.76*i/n;
+    disc(x+60*sin(a),y-60*cos(a),3.8,0x02070A);i+=1;
+  );
+  disc(x,y+3,52,0x100F0F);
+  n=ceil(550*sc);i=0;
+  loop(n,
+    a=2*$pi*i/n; b=sin(a); q=-cos(a);
+    r=50.9+1.32*cos(16*a); s=0.5+0.5*cos(a+0.51);
+    c=blend(0x453A2B,0xECD8B3,bound(0.18+s*0.6+0.15*sin(16*a),0,1));
+    line(x+42*b,y+42*q+4,x+r*b,y+r*q+4,c);
+    c=blend(0x897456,0xFFF5DC,bound(0.19+s*0.9+0.14*sin(16*a+0.2),0,1));
+    line(x+43*b,y+43*q,x+r*b,y+r*q,c);
+    i+=1;
+  );
+  disc(x,y,47,0xAC9776);disc(x,y-0.65,46.6,0xFFFBE4);
+  disc(x,y,45.6,0xE3D0AD);disc(x,y+0.4,44.9,0xC2B499);
+  n=ceil(89*sc); i=0;
+  loop(n,
+    f=(i+0.5)/n;
+    r=sqrt(max(0,1-(2*f-1)^2))*44.5;
+    c=blend(0xFFF7DF,0xD6C6A7,f);
+    ink(c); gfx_rect(floor(ox+(x-r)*sc),floor(oy+y*sc-n/2)+i,ceil(2*r*sc),1);
+    i+=1;
+  );
+  loop(1120,
+    a=noise(2*$pi);r=sqrt(noise(1))*48;
+    u=x+r*sin(a);v=y+r*cos(a);
+    fleck(u,v,0.16+noise(1)^6*0.50,noise(1)<0.42 ? 0xFFFFF8 : 0x382F1C,0.05+noise(1)^5*0.26);
+  );gfx_a=1;
+);
+
+function backdrop() local(i) (
+  seed=271;
+  grad(0,0,840,520,0x0B222B,0x071921);
+  grad(0,68,840,368,0x05161E,0x0D252D);
+  patina(0,0,840,520,185000);
+  seam(5,2,830,0);seam(5,517,830,0);seam(2,5,0,510);seam(837,5,0,510);
+  seam(2,68,835,0);seam(2,436,835,0);
+  spray(13,10,teal,44);spray(195,57,teal,16);spray(827,60,rose,28);
+  spray(12,342,rose,39);spray(578,237,teal,34);spray(827,417,teal,28);
+  spray(799,508,rose,48);spray(54,518,teal,29);
+  screw(14,34);screw(826,34);screw(14,503);screw(826,503);
+  logo();
+  box(601,85,0.7,333,edge);
+  box(278,453,0.7,45,edge);box(558,453,0.7,45,edge);
+  bezel(18,80,568,120,7,black,edge);
+  i=0; loop(20,box(36+28*i,82,0.55,116,0x11232C);i+=1;);
+  i=0; loop(5,box(20,94+i*23,563,0.5,0x11232C);i+=1;);
+  hardware(112,273);hardware(302,273);hardware(492,273);
+);
+
+function head() local(i,a,c,h,sel) (
+  bank(0);
+  bezel(306,19,259,31,5,black,edge);
+  box(339,20,1,29,edge);box(531,20,1,29,edge);
+  h=over(306,19,33,31); arrow(322,34,-1,h ? teal : pale);
+  h && pressed ? bank(patchno>1 ? patchno-1 : 8);
+  h=over(531,19,34,31); arrow(548,34,1,h ? teal : pale);
+  h && pressed ? bank(patchno%8+1);
+  h=over(340,19,191,31);
+  h && pressed ? (
+    gfx_x=ox+340*sc; gfx_y=oy+51*sc;
+    sel=gfx_showmenu("Default|Clean start|Mix glue|Drum punch|Bass weight|Vocal presence|Wide guitars|Parallel crush");
+    sel ? bank(sel);
+  );
+  label(340,34,191,patchname,8,h ? teal : ice,0.5);
+  h=over(624,19,88,31);
+  h && pressed ? osOpen=1;
+  bezel(624,19,88,31,6,black,h || osOpen ? teal : edge);
+  label(630,34,26,"OS",2,ice,0.5);
+  label(657,34,31,slider9==0 ? "1x" : slider9==1 ? "2x" : "4x",3,ice,0.5);
+  arrow(699,34,0,ice);
+  h ? hint="Oversampling    /    Switch with playback stopped";
+  h=over(723,19,35,31); h && pressed ? settings=!settings;
+  c=settings || h ? teal : pale;
+  bezel(723,19,35,31,6,black,h ? teal : edge);
+  i=0;loop(8,
+    a=i*$pi/4;
+    stroke(740+6*sin(a),34+6*cos(a),740+8*sin(a),34+8*cos(a),1.42,c);i+=1;
+  );
+  disc(740,34,7,c);disc(740,34,3,black);
+  h ? hint="Phase, stereo link and dither";
+  h=over(770,19,35,31);
+  h && pressed ? setparam(14,1-slider14,1);
+  c=slider14 ? muted : rose;
+  bezel(770,19,35,31,6,black,h ? c : edge);
+  i=0; loop(61,a=0.61+5.06*i/60; disc(787+7.5*sin(a),34.5-7.5*cos(a),1.1,c);i+=1;);
+  stroke(787,25,787,33,1.15,c);
+  h || slider14 ? hint=slider14 ? "BYPASSED    /    Click power to resume processing" : "Bypass all processing, including the limiter";
+);
+
+function osMenu() local(i,y,h,c) (
+  tile(625,55,91,84,6,0x010509);
+  bezel(624,51,88,83,6,black,teal);
+  i=0;loop(3,
+    y=52+i*27;
+    h=mouse_x>=ox+624*sc && mouse_x<ox+712*sc && mouse_y>=oy+y*sc && mouse_y<oy+(y+27)*sc;
+    c=slider9==i ? black : ice;
+    slider9==i || h ? tile(625,y,86,27,3,slider9==i ? teal : hover);
+    label(638,y+13,42,i==0 ? "1x" : i==1 ? "2x" : "4x",3,c,0);
+    slider9==i ? (
+      stroke(691,y+14,694,y+17,1,c);
+      stroke(694,y+17,700,y+9,1,c);
+    );
+    menuClick && h ? setparam(9,i,1);
+    i+=1;
+  );
+  menuClick || keypress==27 || keypress<0 ? osOpen=0;
+);
+
+function ribbon() local(i,j,x,y,u,v,a,b,h,prev,xx,yy,fade,c,sweep,density,phase,spread,env,f1,f2) (
+  phase=slider4*0.008;
+  spread=0.88+slider3*0.003;
+  density=slider2*0.008;
+  sweep=0.86+min(1,slider1*0.01)*0.16;
+  i=0;
+  loop(63,
+    v=i/62;
+    a=v*2-1;
+    c=blend(0xE71B5F,0x08D1CD,0.5+0.5*cos(v*6.28+0.7));
+    slider14 ? c=0x9A9F93;
+    ink(c);
+    j=0;
+    loop(201,
+      u=j*0.005; x=22+559*u;
+      env=sin($pi*u);
+      f1=sin(12.1*u-1.05+phase+spread*a*1.35);
+      f2=sin(21*u+0.95-phase*0.75-1.05*a);
+      h=env*(30*f1+12*f2+4*sin(29*u-2.1*a+phase*1.2+density*4));
+      y=144+sweep*h+14*a*cos(u*6.5+phase)+5*a+3*density*sin(31*u+3*a);
+      fade=min(1,env*3.9);
+      gfx_a=fade*(0.2+0.44*(v^3)+0.25*(1-v)^6);
+      y<109 ? y=109-9*(1-exp((y-109)/9));
+      y>176 ? y=176+18*(1-exp((176-y)/18));
+      xx=ox+x*sc; yy=oy+y*sc;
+      j>0 ? gfx_line(prev,b,xx,yy,1);
+      prev=xx; b=yy;
+      j+=1;
+    ); i+=1;
+  );
+  gfx_a=1;
+);
+
+function visSetup() local(i) (
+  i=0;
+  loop(visSize,
+    visWindow[i]=0.5-0.5*cos(2*$pi*i/visSize);
+    i+=1;
+  );
+  visMaxHz=min(20000,visRate*0.46);
+  visMinHz=min(30,visMaxHz*0.03);
+  visSpan=log(visMaxHz/visMinHz);
+  i=0;
+  loop(201,
+    260096[i]=exp(visSpan*i/200)*visMinHz*visSize/visRate;
+    i+=1;
+  );
+  visReady=1;
+);
+
+function visAnalyse(cursor,elapsed) local(i,n,p,q,f,g,j,a,b,k,h,mag,bin,lo,hi,z,next,back,peakval) (
+  n=visSize;
+  i=0;
+  loop(n,
+    p=cursor-n+i;
+    k=p&65535;
+    f=p>=0 ? visWindow[i] : 0;
+    visFFT[2*i]=65536[k]*f;
+    visFFT[2*i+1]=131072[k]*f;
+    i+=1;
+  );
+  fft(visFFT,n);
+  fft_permute(visFFT,n);
+  i=1; g=4/(n*n);
+  loop(n/2,
+    p=visFFT+2*i; q=visFFT+2*(n-i);
+    visPower[i]=g*(p[0]*p[0]+p[1]*p[1]+q[0]*q[0]+q[1]*q[1]);
+    i+=1;
+  );
+
+  i=0;
+  loop(201,
+    bin=max(1,260096[i]);
+    j=floor(bin); a=bin-j;
+    mag=visPower[j]*(1-a)+visPower[j+1]*a;
+    bin>21 ? (
+      lo=max(1,ceil(bin*0.965)); hi=min(n/2,floor(bin*1.035));
+      k=lo; z=0;
+      loop(hi-lo+1,z+=visPower[k];k+=1;);
+      mag=max(mag,z/1.5);
+    );
+    260400[i]=mag;
+    i+=1;
+  );
+  back=visTrace+visTop*208;
+  visTop=(visTop+1)%16; next=visTrace+visTop*208;
+  peakval=0; i=0;
+  loop(201,
+    j=-3; mag=0;
+    loop(7,
+      mag+=260400[bound(i+j,0,200)]*(4-abs(j))/16;
+      j+=1;
+    );
+
+    h=bound((72+0.5*db(mag+0.000000000001))/72,0,1);
+    h=max(h,back[i]-elapsed*3.1);
+    next[i]=h;
+    peakval=max(peakval,h); i+=1;
+  );
+  visPeak=peakval;
+);
+
+function visDrawSpectrum() local(i,j,x,y,t,d,m,z,prevx,prevy,a,b,v,alpha,c,xx,yy,base) (
+
+  i=45;
+  loop(46,
+    t=i/45; d=i/3; m=floor(d); z=d-m;
+    a=visTrace+((visTop-m+16)%16)*208;
+    b=visTrace+((visTop-m+15)%16)*208;
+    base=194-32*t;
+    c=slider14 ? 0xADB3AF : blend(0x0BDBCE,rose,t);
+    ink(c); j=0;
+    loop(201,
+      v=a[j]+(b[j]-a[j])*z;
+      x=23+j*2.79+13*t*(1-j/100);
+      y=base-(78-29*t)*v;
+      alpha=i==0 ? 1 : (0.12+0.30*(1-t)^3)*(0.18+v*1.18);
+      gfx_a=visBlend*alpha*bound(min(j+1,201-j)/5,0,1);
+      xx=ox+x*sc; yy=oy+y*sc;
+      j>0 ? (
+        gfx_line(prevx,prevy,xx,yy,1);
+        i==0 ? (
+          gfx_line(prevx,prevy+1,xx,yy+1,1);
+          gfx_a*=0.17;
+          gfx_line(prevx,prevy+2,xx,yy+2,1);
+          gfx_line(prevx,prevy-1,xx,yy-1,1);
+        );
+      );
+      prevx=xx; prevy=yy; j+=1;
+    );
+    i-=1;
+  );
+  gfx_a=1;
+);
+
+function visDrawWave() local(i,k,x,top,bottom,prev,mid,amp1,yplus,yminus,w,energy) (
+  mid=146;prev=visBin;
+  i=0;w=558/600;
+  loop(600,
+    k=(prev-600+i)&1023;
+    top=bound(52000[k],0,1);bottom=bound(-53024[k],0,1);
+    x=23+i*w;
+    amp1=max(top,bottom);
+    amp1>0.0001 ? (
+      yplus=mid-47*top^0.76; yminus=mid+47*bottom^0.76;
+      ink(slider14 ? 0x7F908F : rose);
+      gfx_rect(ox+x*sc,oy+yplus*sc,max(1,w*sc+0.25),max(1,(yminus-yplus)*sc));
+      energy=min(1,(54048[k]^0.38)*1.36);
+      yplus=mid-47*min(energy,top^0.76);yminus=mid+47*min(energy,bottom^0.76);
+      ink(slider14 ? 0xADB5B4 : blend(0x057F82,0x04D3C9,energy));
+      gfx_rect(ox+x*sc,oy+yplus*sc,max(1,w*sc+0.25),max(1,(yminus-yplus)*sc));
+    );
+    i+=1;
+  );
+  line(23,mid,581,mid,0x75C6C7);
+);
+
+function visControls() local(h,x,u,f,selected) (
+  h=over(18,80,568,120);
+  h && pressed && !grabbed ? setparam(15,1-slider15,1);
+  selected=slider15>=0.5;
+  disc(29,92,2.4,visActive && !slider14 ? teal : muted);
+  label(38,92,112,selected ? "WAVEFORM" : "SPECTRUM",9,h ? teal : muted,0);
+  arrow(111,92,1,h ? teal : muted);
+  h && !grabbed ? (
+    x=bound(mx,23,581); u=(x-23)/558;
+    selected ? sprintf(#visread,"%.2f s",(u-1)*600*visStride/visRate) : (
+      f=visMinHz*exp(u*visSpan);
+      f>=1000 ? sprintf(#visread,"%.2f kHz",f/1000) : sprintf(#visread,"%.0f Hz",f);
+    );
+    ink(0xE6FFFD); gfx_a=0.36;
+    gfx_line(ox+x*sc,oy+102*sc,ox+x*sc,oy+194*sc,1); gfx_a=1;
+    label(464,92,110,#visread,9,ice,1);
+    label(185,92,246,selected ? "Click for spectrum" : "Click for waveform",1,pale,0.5);
+  );
+);
+
+function dial(id,x,title,reset,tip) local(y,hot,v,a,i,b,q,c,n) (
+  y=273;
+  hot=drag(id,x-87,203,174,181,0,100,reset,0.1);
+  hot ? hint=tip;
+  v=slider(id)*0.01;
+  c=id==2 ? rose : teal;
+  n=ceil(300*sc);i=0;loop(n+1,
+    a=-2.38+4.76*i/n;b=sin(a);q=-cos(a);
+    disc(x+60*b,y+60*q,3,i<=n*v && v>0 ? c : 0x304048);i+=1;
+  );
+  a=-2.38+4.76*v; b=sin(a); q=-cos(a);
+  stroke(x+15*b,y+15*q+0.9,x+49*b,y+49*q+0.9,3.5,0xFFF9E6);
+  stroke(x+15*b,y+15*q,x+49*b,y+49*q,3.4,0x0B1011);
+  slider(id)==floor(slider(id)) ? sprintf(#vstr,"%d%%",slider(id)) : sprintf(#vstr,"%.1f%%",slider(id));
+  label(x-87,347,174,title,4,hot ? c : ice,0.5);
+  bezel(x-33,359,66,23,5,black,hot ? c : edge);
+  label(x-33,370,66,#vstr,7,ice,0.5);
+);
+
+function switcher(id,v,x,y,w,str) local(h,on) (
+  h=over(x,y,w,26);
+  h && pressed ? setparam(id,v,1);
+  on=slider(id)==v;
+  on || h ? tile(x,y,w,26,4,on ? (id==5 ? rose : teal) : hover);
+  label(x,y+13,w,str,2,on ? black : ice,0.5);
+);
+
+function rail(x,y,w,f) local(k) (
+  k=x+w*f;
+  tile(x-1,y-3,w+2,7,3,black);
+  tile(x,y-2,w,5,2,0x414F53);
+  f>0 ? tile(x,y-2,w*f,5,2,teal);
+  tile(k-5,y-9,11,20,3,black);tile(k-4,y-8,9,17,2,ice);
+  grad(k-3,y-7,7,15,0xFFF9E6,0xBCAF99);
+);
+
+function focusrow() local(h) (
+  h=drag(4,23,390,173,35,-100,100,0,0.1);
+  sprintf(#val,"Focus    /    %+.1f    /    Dark to bright",slider4);
+  h ? hint=#val;
+  label(26,407,50,"Focus",3,h ? teal : ice,0);
+  rail(84,407,104,0.5+slider4/200);
+  bezel(217,393,173,28,5,black,edge);
+  switcher(5,0,218,394,56,"Pure");
+  switcher(5,1,274,394,54,"Grit");
+  switcher(5,2,328,394,61,"Warm");
+  bezel(421,393,145,28,5,black,edge);
+  switcher(11,0,422,394,74,"Stereo");
+  switcher(11,1,496,394,69,"Mono");
+  over(421,393,145,28) ? hint="Mono sums both channels before processing";
+);
+
+function fader(id,x,w,str,lo,hi,reset,tip) local(h,v,left) (
+  h=drag(id,x-6,449,w+12,52,lo,hi,reset,id==8 ? 0.01 : 0.1);
+  h ? hint=tip;
+  v=slider(id);
+  left=id==8 ? 76 : 62;
+  label(x,475,left,str,3,h ? teal : ice,0);
+  id==8 ? sprintf(#gain,"%.2f dB",v) : sprintf(#gain,"%+.1f dB",v);
+  bezel(x+w-80,463,80,24,5,black,h ? teal : edge);
+  label(x+w-80,475,80,#gain,7,ice,0.5);
+  rail(x+left,475,w-left-96,(v-lo)/(hi-lo));
+);
+
+function scaleLabel(x,y,val) (
+  sprintf(#tick,"%d",val);
+  label(x-24,y,22,#tick,9,pale,1);
+);
+
+function meter(x,title,val,isgr) local(i,f,c,y,k,m) (
+  c=isgr ? rose : teal;
+  label(x-22,97,44,title,3,ice,0.5);
+  f=bound(isgr ? val/24 : (val+60)/60,0,1);
+  bezel(x-17,113,34,223,5,black,edge);
+  i=0; loop(60,
+    y=117+i*3.6;
+    k=isgr ? i : 59-i;
+    m=k+0.2<f*60 ? (isgr ? c : i==0 && val>=0 ? rose : blend(0x20E8DC,0x026567,i/60)) : (isgr ? 0x271A24 : 0x102329);
+    box(x-13,y,26,2.7,m);
+    i+=1;
+  );
+  i=0;loop(isgr ? 13 : 11,
+    y=117+i*(isgr ? 18 : 21.6);
+    scaleLabel(x-23,y,isgr ? -i*2 : -i*6);
+    box(x-23,y,4,0.7,muted);
+    i+=1;
+  );
+
+  !isgr && val< -90 ? strcpy(#level,"-inf") : sprintf(#level,"%.1f",isgr ? (val<0.05 ? 0 : -val) : val);
+  label(x-28,351,56,#level,7,c,0.5);
+);
+
+function console() local(h,recent,jg) (
+  meter(657,"IN",db(in_meter),0);
+  meter(728,"OUT",db(out_meter),0);
+  meter(799,"GR",slider14 ? 0 : gr_meter,1);
+  recent=0; jg=0; loop(61,recent=max(recent,hist[jg]); jg+=1;);
+  h=over(625,376,193,38);
+  h && pressed && recent>=0.001 ? setparam(8,bound(floor(db(recent)*100)/100,-60,0),1);
+  bezel(625,376,193,38,7,h ? rose : black,rose);
+  label(625,395,193,"Auto Match",4,h ? black : ice,0.5);
+  h ? (
+    recent>=0.001 ? sprintf(#mtip,"Set ceiling to %.2f dBFS",bound(floor(db(recent)*100)/100,-60,0)) :
+    strcpy(#mtip,"Play the loudest section first");
+    hint=#mtip;
+  );
+);
+
+function extras() (
+  bezel(18,80,568,120,7,black,edge);
+  label(42,108,156,"Focus phase",2,pale,0);
+  label(227,108,156,"Stereo link",2,pale,0);
+  label(410,108,156,"Dither",2,pale,0);
+  bezel(39,128,166,35,9,black,edge);
+  switcher(10,0,43,132.5,88,"Minimum");
+  switcher(10,1,132,132.5,69,"Linear");
+  bezel(223,128,165,35,9,black,edge);
+  switcher(12,1,227,132.5,72,"Linked");
+  switcher(12,0,300,132.5,84,"Unlinked");
+  bezel(406,128,169,35,9,black,edge);
+  switcher(13,0,410,132.5,44,"Off");
+  switcher(13,1,455,132.5,57,"24 bit");
+  switcher(13,2,513,132.5,58,"16 bit");
+  over(39,99,166,65) ? hint="Focus filter    /    Switch with playback stopped";
+  over(223,99,165,65) ? hint="Link compression and limiting across channels";
+  over(406,99,169,65) ? hint="Dither only once, at final export";
+);
+sc=max(0.01,min(gfx_w/840,gfx_h/520));
+ox=floor((gfx_w-840*sc)/2); oy=floor((gfx_h-520*sc)/2);
+mx=(mouse_x-ox)/sc; my=(mouse_y-oy)/sc;
+now=time_precise(); keypress=gfx_getchar();
+downmouse=mouse_cap&1; pressed=downmouse && !wasdown;
+menuClick=osOpen && pressed;
+osOpen ? (mx=my=-50;pressed=0;mouse_wheel=0;);
+teal=0x05A7A4;rose=0xE71B5F;ice=0xFFF4DC;muted=0xA7BABA;pale=0xE9E1CD;
+edge=0x607880;hover=0x254751;black=0x030C11;
+hint=0;
+lastw!=gfx_w || lasth!=gfx_h || sc!=lastscale ? (
+  gfx_setfont(1,"Helvetica Neue",max(9,12*sc));
+  gfx_setfont(2,"Helvetica Neue",max(9,13*sc),'b');
+  gfx_setfont(3,"Helvetica Neue",max(10,15*sc),'b');
+  gfx_setfont(4,"Helvetica Neue",max(11,17*sc),'b');
+  gfx_setfont(6,"Courier New",max(8,12.7*sc),'b');
+  gfx_setfont(7,"Menlo",max(9,13*sc),'b');
+  gfx_setfont(8,"Menlo",max(10,16*sc),'b');
+  gfx_setfont(9,"Menlo",max(8,10.5*sc));
+  lastscale=sc; lastw=gfx_w; lasth=gfx_h;
+  gfx_setimgdim(1,-1,-1); gfx_setimgdim(2,-1,-1);
+  gfx_setimgdim(1,gfx_w,gfx_h); gfx_setimgdim(2,gfx_w,gfx_h);
+  gfx_dest=1; ink(0x040D12); gfx_rect(0,0,gfx_w,gfx_h);
+  backdrop();
+  gfx_dest=-1; artkey=-1;
+);
+!visReady ? visSetup();
+visCursor=visCount;
+visNew=visCursor!=visSeen;
+visDt=bound(now-visUpdated,0.001,0.1); visUpdated=now;
+visNew ? (
+  visLast=now;
+  visElapsed=bound((visCursor-visSeen)/visRate,0.001,0.5);
+  visSeen=visCursor;
+);
+visNew && !settings && slider15<0.5 ? (
+  out_meter>0.0001 || visPeak>0 ? visAnalyse(visCursor,visElapsed) :
+    (visTop=0; memset(visTrace,0,3328););
+);
+visActive=now-visLast<0.22 && (slider15>=0.5 ? out_meter>0.0002 : visPeak>0.001);
+visActive ? visBlend=min(1,visBlend+visDt*16) : visBlend=max(0,visBlend-visDt*5);
+key=slider1+2048*(slider2+2048*(slider3+2048*(slider4+100+256*slider14)));
+!settings && slider15<0.5 && visBlend<1 && key!=artkey ? (
+  gfx_dest=2; gfx_mode=2; gfx_a=1; gfx_x=gfx_y=0; gfx_blit(1,1,0);
+  gfx_mode=0; ribbon(); gfx_dest=-1;
+  artkey=key;
+);
+gfx_mode=2; gfx_a=1; gfx_x=gfx_y=0;
+gfx_blit(1,1,0);
+!settings && slider15<0.5 && visBlend<1 ? (
+  gfx_a=1-visBlend; gfx_x=gfx_y=0; gfx_blit(2,1,0);
+);
+gfx_a=1; gfx_mode=0;
+!settings ? (
+  slider15>=0.5 ? visDrawWave() : visBlend>0 ? visDrawSpectrum();
+  visControls();
+);
+
+head();
+settings ? extras();
+dial(1,112,"PUSH",28,"Push    /    Compression and soft clipping");
+dial(2,302,"HARMONICS",12,"Harmonics    /    Saturation amount");
+dial(3,492,"DIMENSION",10,"Dimension    /    Stereo width above the bass range");
+focusrow();
+console();
+fader(6,22,237,"Input",-24,24,0,"Input gain before processing");
+fader(7,298,240,"Output",-24,12,0,"Output gain before limiting");
+fader(8,574,244,"Out Max",-60,0,-1,"Sample peak ceiling in dBFS");
+hint!=oldhint ? (showafter=now+0.48; oldhint=hint;);
+hint && (now>showafter || grabbed || slider14) ? (
+  gfx_setfont(1); gfx_measurestr(hint,hw,hh);
+  hw=hw/sc+28;
+  hy=settings ? 181 : 114;
+  tile(309-hw/2,hy-11,hw,22,7,0x090A0C);
+  label(309-hw/2,hy,hw,hint,1,slider14 ? rose : pale,0.5);
+);
+osOpen ? osMenu();
+mouse_wheel=0;
+wasdown=downmouse;
