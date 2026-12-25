@@ -34,7 +34,7 @@ Drag vertically or horizontally, or use the mouse wheel. Hold **Shift** for fine
 
 ## Display and quality
 
-Click the display to switch between **Waveform** and **Spectrum**. The waveform shows around 2.4 seconds of stereo output. Teal tracks signal energy and pink shows the peak envelope. The waveform uses a nonlinear scale. Read **IN** and **OUT** for sample peaks and **GR** for gain reduction.
+Click the display to switch between **Waveform** and **Spectrum**. The waveform scrolls through roughly 9.6 seconds of stereo output. Teal tracks signal energy and pink shows the smoothed peak envelope. Hover to read the time or frequency at the cursor. The waveform uses a nonlinear scale. Spectrum uses a slower release to soften sudden changes. Spectrum uses a slower release to soften sudden changes. Read **IN** and **OUT** for sample peaks and **GR** for gain reduction.
 
 Open **OS** and choose **1×**, **2×** or **4×**. Only the nonlinear part of the signal runs at the higher rate. The default is **2×**. The gear opens the phase, stereo link and dither controls. Stop playback before changing oversampling or phase, since both affect the latency reported to REAPER.
 
