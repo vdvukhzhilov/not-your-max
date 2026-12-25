@@ -4,7 +4,7 @@ A stereo loudness processor for REAPER. Shape the attack, add harmonics and wide
 
 **[Download NYM.jsfx](https://raw.githubusercontent.com/vdvukhzhilov/not-your-max/main/NYM.jsfx)** · [Source](NYM.jsfx) · [MIT license](LICENSE)
 
-![NYM running in REAPER with the live waveform and gain reduction meters](docs/nym.png)
+![NYM running in REAPER with a two-color spectrum and gain reduction meters](docs/nym.png)
 
 ## Install
 
@@ -32,9 +32,21 @@ The eight presets change only Push, Harmonics, Dimension, Focus and Character. Y
 
 Drag vertically or horizontally, or use the mouse wheel. Hold **Shift** for fine adjustment. Double-click a knob or fader to reset it.
 
-## Display and quality
+## Read the display
 
-Click the display to switch between **Waveform** and **Spectrum**. The waveform scrolls through roughly 9.6 seconds of stereo output. Teal tracks signal energy and pink shows the smoothed peak envelope. Hover to read the time or frequency at the cursor. The waveform uses a nonlinear scale. Spectrum uses a slower release to soften sudden changes. Spectrum uses a slower release to soften sudden changes. Read **IN** and **OUT** for sample peaks and **GR** for gain reduction.
+New instances open in **Spectrum**. Hover over the graph to read the frequency and the smoothed change in level at that frequency. For example, **1.00 kHz / +6.0 dB** means the output is 6 dB louder near 1 kHz. The readout hides the difference when either signal falls below the graph’s range.
+
+| Ink | Meaning |
+| --- | --- |
+| Teal | Input before the Input control. Its outer edge includes any hatched area. |
+| Pink | Level added above the input. |
+| Hatching | Level removed from the input. The light edge marks the lower output level. |
+
+Click the graph to switch to **Waveform**. It compares smoothed positive and negative peaks over roughly 9.6 seconds using the same colors. Hover to read the time. Click again to return to Spectrum. Saved projects keep their selected display.
+
+Both views compare the delay-aligned input with NYM’s output, including gain trims. The colors show changes in level. A phase shift alone can leave the spectrum unchanged. Read **IN** and **OUT** for sample peaks and **GR** for gain reduction.
+
+## Quality settings
 
 Open **OS** and choose **1×**, **2×** or **4×**. Only the nonlinear part of the signal runs at the higher rate. The default is **2×**. The gear opens the phase, stereo link and dither controls. Stop playback before changing oversampling or phase, since both affect the latency reported to REAPER.
 
@@ -51,7 +63,7 @@ Leave dither off during mixing. If you use NYM for final 16-bit or 24-bit quanti
 
 ## Under the hood
 
-[NYM.jsfx](NYM.jsfx) contains the audio path and the interface. The audio thread stores stereo samples and short peak and energy summaries in circular buffers. The display thread reads those buffers, computes the spectrum and caches the textured faceplate until the window changes size.
+[NYM.jsfx](NYM.jsfx) contains the audio path and the interface. The audio thread stores aligned stereo input and output samples and short peak summaries in circular buffers. The display thread compares two Hann-windowed FFTs using 201 logarithmically spaced bands. It combines power from both channels and smooths each input/output pair with the same timing. The faceplate and halftone pattern are cached until the window changes size.
 
 The minimum-phase path uses a one-pole split. The linear-phase option uses a symmetric triangular FIR. The oversampling filters process the nonlinear residual, which is added back to a delay-aligned dry path. The limiter uses 1.5 ms of lookahead.
 

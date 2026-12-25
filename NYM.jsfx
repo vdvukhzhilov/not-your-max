@@ -18,7 +18,7 @@ slider11:0<0,1,1{Stereo,Mono}>-Channels
 slider12:1<0,1,1{Independent,Linked}>-Stereo link
 slider13:0<0,2,1{Off,24 bit,16 bit}>-Dither
 slider14:0<0,1,1{Active,Bypass}>-Bypass
-slider15:1<0,1,1{Spectrum,Waveform}>-Display
+slider15:0<0,1,1{Spectrum,Waveform}>-Display
 
 @init
 gfx_ext_retina=1;
@@ -52,15 +52,16 @@ memset(29000,1,look+1);
 limL.total=limR.total=look+1;
 inited=0;
 
-visCount=visBin=visN=visHi=visLo=visEnergy=0;
+visCount=visBin=visN=visHi=visLo=preHi=preLo=0;
 visStride=max(1,floor(srate*0.016+0.5));
 waveBins=600; waveHead=0;
-waveUpper=55072; waveLower=56096; waveBody=57120;
+waveUpper=55072; waveLower=56096; dryUpper=58144; dryLower=59168;
 visSize=srate<=32000 ? 2048 : srate<=64000 ? 4096 : srate<=128000 ? 8192 : 16384;
 visRate=srate;
-visWindow=229376; visFFT=196608; visPower=245760; visTrace=256000;
-visReady=visSeen=visBlend=visTop=visLast=visUpdated=0;
-memset(visTrace,0,4096); memset(52000,0,6144);
+visWindow=229376; visFFT=196608; visPower=245760; dryTrace=256000; wetTrace=256256;
+dryBands=256512; wetBands=256768;paper=257024;
+visReady=visSeen=visBlend=visPeak=spectrumOn=visLast=visUpdated=0;
+memset(dryTrace,0,1024); memset(52000,0,8192);
 
 function waveFilter(buf,k) (
   (buf[k]+4*buf[(k-1)&1023]+6*buf[(k-2)&1023]+4*buf[(k-3)&1023]+buf[(k-4)&1023])/16;
@@ -252,19 +253,23 @@ out_meter=max(max(abs(spl0),abs(spl1)),out_meter*meter_fall);
 visPos=visCount&65535;
 65536[visPos]=spl0;
 131072[visPos]=spl1;
+262144[visPos]=dryL;
+327680[visPos]=dryR;
 visCount+=1;
 visHi=max(visHi,max(spl0,spl1));
 visLo=min(visLo,min(spl0,spl1));
-visEnergy+=0.5*(spl0*spl0+spl1*spl1);
+preHi=max(preHi,max(dryL,dryR));
+preLo=min(preLo,min(dryL,dryR));
 visN+=1;
 visN>=visStride ? (
   52000[visBin]=visHi; 53024[visBin]=visLo;
-  54048[visBin]=visEnergy/visN;visEnergy=0;
+  54048[visBin]=preHi;57120[visBin]=preLo;
   waveUpper[visBin]=waveFilter(52000,visBin);
   waveLower[visBin]=-waveFilter(53024,visBin);
-  waveBody[visBin]=waveFilter(54048,visBin);
+  dryUpper[visBin]=waveFilter(54048,visBin);
+  dryLower[visBin]=-waveFilter(57120,visBin);
   visBin=(visBin+1)&1023;
-  visN=visHi=visLo=0;
+  visN=visHi=visLo=preHi=preLo=0;
 );
 
 @gfx 840 520
@@ -549,6 +554,26 @@ function hardware(x,y) local(i,a,b,q,c,n,s,r,f,u,v) (
   );gfx_a=1;
 );
 
+function printTexture() local(i,j,x,y,r) (
+  gfx_dest=2;gfx_mode=0;
+  seed=952;
+  i=0;loop(1000,paper[i]=noise(1);i+=1;);
+  j=0;loop(20,
+    i=0;loop(139,
+      x=1+i*4+(j%2)*2;y=1+j*4;
+      r=(0.24+0.95*(j/19)^1.8)*sc;
+      ink(0x011317);gfx_a=0.72;
+      gfx_circle(x*sc,y*sc,r,1,1);
+      i+=1;
+    );j+=1;
+  );
+  loop(3200,
+    ink(noise(1)>0.18 ? 0x00080E : 0xFFF1CF);gfx_a=noise(0.39);
+    gfx_rect(noise(557)*sc,noise(75)*sc,max(1,noise(1.3)*sc),max(1,sc*0.42));
+  );
+  gfx_a=1;gfx_dest=1;
+);
+
 function backdrop() local(i) (
   seed=271;
   grad(0,0,840,520,0x0B222B,0x071921);
@@ -566,6 +591,9 @@ function backdrop() local(i) (
   bezel(18,80,568,120,7,black,edge);
   i=0; loop(20,box(36+28*i,82,0.55,116,0x11232C);i+=1;);
   i=0; loop(5,box(20,94+i*23,563,0.5,0x11232C);i+=1;);
+  box(20,82,563,21,0x060E14);
+  scrap(26,85,91,15,-0.026,ice,"",6);
+  printTexture();
   hardware(112,273);hardware(302,273);hardware(492,273);
 );
 
@@ -628,39 +656,6 @@ function osMenu() local(i,y,h,c) (
   menuClick || keypress==27 || keypress<0 ? osOpen=0;
 );
 
-function ribbon() local(i,j,x,y,u,v,a,b,h,prev,xx,yy,fade,c,sweep,density,phase,spread,env,f1,f2) (
-  phase=slider4*0.008;
-  spread=0.88+slider3*0.003;
-  density=slider2*0.008;
-  sweep=0.86+min(1,slider1*0.01)*0.16;
-  i=0;
-  loop(63,
-    v=i/62;
-    a=v*2-1;
-    c=blend(0xE71B5F,0x08D1CD,0.5+0.5*cos(v*6.28+0.7));
-    slider14 ? c=0x9A9F93;
-    ink(c);
-    j=0;
-    loop(201,
-      u=j*0.005; x=22+559*u;
-      env=sin($pi*u);
-      f1=sin(12.1*u-1.05+phase+spread*a*1.35);
-      f2=sin(21*u+0.95-phase*0.75-1.05*a);
-      h=env*(30*f1+12*f2+4*sin(29*u-2.1*a+phase*1.2+density*4));
-      y=144+sweep*h+14*a*cos(u*6.5+phase)+5*a+3*density*sin(31*u+3*a);
-      fade=min(1,env*3.9);
-      gfx_a=fade*(0.2+0.44*(v^3)+0.25*(1-v)^6);
-      y<109 ? y=109-9*(1-exp((y-109)/9));
-      y>176 ? y=176+18*(1-exp((176-y)/18));
-      xx=ox+x*sc; yy=oy+y*sc;
-      j>0 ? gfx_line(prev,b,xx,yy,1);
-      prev=xx; b=yy;
-      j+=1;
-    ); i+=1;
-  );
-  gfx_a=1;
-);
-
 function visSetup() local(i) (
   i=0;
   loop(visSize,
@@ -678,15 +673,15 @@ function visSetup() local(i) (
   visReady=1;
 );
 
-function visAnalyse(cursor,elapsed) local(i,n,p,q,f,g,j,a,b,k,h,mag,bin,lo,hi,z,next,back,peakval) (
+function bandPower(cursor,leftBuf,rightBuf,dest) local(i,n,p,q,f,g,j,a,k,mag,bin,lo,hi,z) (
   n=visSize;
   i=0;
   loop(n,
     p=cursor-n+i;
     k=p&65535;
     f=p>=0 ? visWindow[i] : 0;
-    visFFT[2*i]=65536[k]*f;
-    visFFT[2*i+1]=131072[k]*f;
+    visFFT[2*i]=leftBuf[k]*f;
+    visFFT[2*i+1]=rightBuf[k]*f;
     i+=1;
   );
   fft(visFFT,n);
@@ -712,110 +707,150 @@ function visAnalyse(cursor,elapsed) local(i,n,p,q,f,g,j,a,b,k,h,mag,bin,lo,hi,z,
     260400[i]=mag;
     i+=1;
   );
-  back=visTrace+visTop*208;
-  visTop=(visTop+1)%16; next=visTrace+visTop*208;
-  peakval=0; i=0;
+  i=0;
   loop(201,
-    j=-3; mag=0;
+    j=-3;mag=0;
     loop(7,
       mag+=260400[bound(i+j,0,200)]*(4-abs(j))/16;
       j+=1;
     );
-
-    h=bound((72+0.5*db(mag+0.000000000001))/72,0,1);
-    h=back[i]+(h-back[i])*(1-exp(-elapsed/(h>back[i] ? 0.085 : 0.25)));
-    h<0.0005 ? h=0;
-    next[i]=h;
-    peakval=max(peakval,h); i+=1;
+    dest[i]=mag;i+=1;
   );
-  visPeak=peakval;
 );
 
-function visDrawSpectrum() local(i,j,x,y,t,d,m,z,prevx,prevy,a,b,v,alpha,c,xx,yy,base) (
+function visAnalyse(cursor,elapsed) local(i,a,b,dry,wet,k,peakval,attack,release) (
+  bandPower(cursor,262144,327680,dryBands);
+  bandPower(cursor,65536,131072,wetBands);
+  attack=1-exp(-elapsed/0.085); release=1-exp(-elapsed/0.25);
+  i=0;peakval=0;
+  loop(201,
+    dry=max(0,72+0.5*db(dryBands[i]));
+    wet=max(0,72+0.5*db(wetBands[i]));
+    a=dryTrace[i];b=wetTrace[i];
+    k=max(dry,wet)>max(a,b) ? attack : release;
+    a+=k*(dry-a);b+=k*(wet-b);
+    dryTrace[i]=a<0.01 ? 0 : a;
+    wetTrace[i]=b<0.01 ? 0 : b;
+    peakval=max(peakval,max(a,b));i+=1;
+  );
+  visPeak=peakval/72;
+);
 
-  i=45;
-  loop(46,
-    t=i/45; d=i/3; m=floor(d); z=d-m;
-    a=visTrace+((visTop-m+16)%16)*208;
-    b=visTrace+((visTop-m+15)%16)*208;
-    base=194-32*t;
-    c=slider14 ? 0xADB3AF : blend(0x0BDBCE,rose,t);
-    ink(c); j=0;
-    loop(201,
-      v=a[j]+(b[j]-a[j])*z;
-      x=23+j*2.79+13*t*(1-j/100);
-      y=base-(78-29*t)*v;
-      alpha=i==0 ? 1 : (0.12+0.30*(1-t)^3)*(0.18+v*1.18);
-      gfx_a=visBlend*alpha*bound(min(j+1,201-j)/5,0,1);
-      xx=ox+x*sc; yy=oy+y*sc;
-      j>0 ? (
-        gfx_line(prevx,prevy,xx,yy,1);
-        i==0 ? (
-          gfx_line(prevx,prevy+1,xx,yy+1,1);
-          gfx_a*=0.17;
-          gfx_line(prevx,prevy+2,xx,yy+2,1);
-          gfx_line(prevx,prevy-1,xx,yy-1,1);
-        );
+function compareStrip(x,base,pre,post,dir,tint) local(y,hi,lo,a,b,hatch,edgeY,frac) (
+  hi=max(pre,post); lo=min(pre,post);
+  hi>0.15 ? (
+    y=dir<0 ? base-floor(lo) : base;
+    ink(tint);gfx_rect(x,y,1,floor(lo));
+    edgeY=dir<0 ? y-1 : base+floor(lo);
+    frac=lo-floor(lo);gfx_a=frac;gfx_rect(x,edgeY,1,1);
+    gfx_a=1;
+    a=base+dir*pre; b=base+dir*post;
+    post>pre+0.05*sc ? (
+      ink(0xF41F62);
+      gfx_a=min(1,post-pre);gfx_rect(x,min(a,b),1,max(1,post-pre));
+      ink(0xFF6891);gfx_a=min(1,(post-pre)/(1.5*sc));
+      gfx_rect(x,b,1,max(1,sc));
+    ) : pre>post+0.05*sc ? (
+      ink(0x065C62);gfx_a=min(1,pre-post);gfx_rect(x,min(a,b),1,max(1,pre-post));
+      hatch=floor((x+min(a,b))/(4*sc)+1)*4*sc-x;
+      ink(0x50D6CB);
+      loop(max(0,ceil((max(a,b)-hatch)/(4*sc))),
+        gfx_rect(x,hatch,1,min(max(a,b)-hatch,max(1,sc)));
+        hatch+=4*sc;
       );
-      prevx=xx; prevy=yy; j+=1;
+      ink(ice);gfx_a=min(1,(pre-post)/(1.5*sc));
+      gfx_rect(x,b,1,max(1,sc));
     );
-    i-=1;
+    gfx_a=1;
   );
-  gfx_a=1;
 );
 
-function waveColumn(x,mid,upper,lower,c) local(y0,y1,top,bottom) (
-  y0=mid-upper; y1=mid+lower;
-  top=floor(y0); bottom=floor(y1);
-  ink(c);
-  bottom-top>1 ? gfx_rect(x,top+1,1,bottom-top-1);
-  gfx_a=top+1-y0; gfx_rect(x,top,1,1);
-  gfx_a=y1-bottom; gfx_rect(x,bottom,1,1);
-  gfx_a=1;
+function axisLabel(freq,str) local(x) (
+  freq>=visMinHz && freq<=visMaxHz ? (
+    x=23+558*log(freq/visMinHz)/visSpan;
+    line(x,181,x,184,muted);
+    label(x-19,191,38,str,9,pale,0.5);
+  );
 );
 
-function visDrawWave() local(i,x0,mid,w,h,target,u,k,j,t,upper,lower,body,c) (
+function visDrawSpectrum() local(i,x0,w,base,u,k,t,a,b,s,tint,edgeY,rough) (
+  x0=floor(ox+23*sc);w=max(1,floor(ox+581*sc)-x0);
+  base=floor(oy+181*sc);s=sc*76/78;
+  i=0;
+  loop(w,
+    u=(i+0.5)*200/w;k=floor(u);t=u-k;
+    a=dryTrace[k]+t*(dryTrace[k+1]-dryTrace[k]);
+    b=wetTrace[k]+t*(wetTrace[k+1]-wetTrace[k]);
+    rough=paper[floor(1000*i/w)];
+    tint=blend(0x018589,0x0DD0C1,0.68+0.30*rough);
+    a=min(78,a)*s*visBlend;b=min(78,b)*s*visBlend;
+    compareStrip(x0+i,base,a,b,-1,tint);
+    max(a,b)>2 ? (
+      edgeY=base-max(a,b);
+      ink(b>a+0.05*sc ? 0xFF4075 : 0x1BE0C9);
+      gfx_rect(x0+i,edgeY-rough*sc,1,max(1,sc*(0.6+rough)));
+    );
+    i+=1;
+  );
+  gfx_x=ox+23*sc;gfx_y=oy+105*sc;gfx_mode=0;gfx_a=1;gfx_blit(2,1,0);
+  line(23,181,581,181,0x247478);
+  axisLabel(50,"50");axisLabel(100,"100");axisLabel(250,"250");
+  axisLabel(500,"500");axisLabel(1000,"1K");axisLabel(2000,"2K");
+  axisLabel(5000,"5K");axisLabel(10000,"10K");
+  visBlend<0.02 ? (
+    label(207,142,190,"NO SIGNAL",6,muted,0.5);
+  );
+);
+
+function visDrawWave() local(i,x0,mid,w,h,target,u,k,j,t,a,b,c,d) (
   target=visCursor/visStride;
   waveHead>target || target-waveHead>20 ? waveHead=target :
     waveHead+=(target-waveHead)*(1-exp(-visDt/0.065));
-  x0=floor(ox+23*sc); mid=floor(oy+146*sc);
-  w=max(1,floor(ox+581*sc)-x0); h=47*sc;
+  x0=floor(ox+23*sc); mid=floor(oy+150*sc);
+  w=max(1,floor(ox+581*sc)-x0); h=44*sc;
   i=0;
   loop(w,
     u=waveHead-waveBins-2+(i+0.5)*waveBins/w;
     k=floor(u); t=u-k; k=k&1023; j=(k+1)&1023;
-    upper=waveUpper[k]+t*(waveUpper[j]-waveUpper[k]);
-    lower=waveLower[k]+t*(waveLower[j]-waveLower[k]);
-    max(upper,lower)>0.0001 ? (
-      upper=h*bound(upper,0,1)^0.76;
-      lower=h*bound(lower,0,1)^0.76;
-      body=min(1,max(0,waveBody[k]+t*(waveBody[j]-waveBody[k]))^0.38*1.36);
-      c=slider14 ? 0xADB5B4 : blend(0x058A8B,0x04C7C0,body);
-      waveColumn(x0+i,mid,upper,lower,slider14 ? 0x7F908F : 0xD51B5B);
-      waveColumn(x0+i,mid,min(upper,h*body),min(lower,h*body),c);
-    );
+    a=dryUpper[k]+t*(dryUpper[j]-dryUpper[k]);
+    b=waveUpper[k]+t*(waveUpper[j]-waveUpper[k]);
+    c=dryLower[k]+t*(dryLower[j]-dryLower[k]);
+    d=waveLower[k]+t*(waveLower[j]-waveLower[k]);
+    compareStrip(x0+i,mid,h*bound(a,0,1)^0.76,h*bound(b,0,1)^0.76,-1,0x05B5AE);
+    compareStrip(x0+i,mid,h*bound(c,0,1)^0.76,h*bound(d,0,1)^0.76,1,0x069C9C);
     i+=1;
   );
   ink(0x75C6C7);gfx_rect(x0,mid,w,1);
 );
 
-function visControls() local(h,x,u,f,selected) (
+function visControls() local(h,x,u,f,selected,i,k,a,b,t) (
   h=over(18,80,568,120);
   h && pressed && !grabbed ? setparam(15,1-slider15,1);
   selected=slider15>=0.5;
-  disc(29,92,2.4,visActive && !slider14 ? teal : muted);
-  label(38,92,112,selected ? "WAVEFORM" : "SPECTRUM",9,h ? teal : muted,0);
-  arrow(111,92,1,h ? teal : muted);
+  label(25,92,80,selected ? "WAVEFORM" : "SPECTRUM",6,black,0.5);
+  arrow(108,92,1,black);
+  box(386,88,10,9,0x05BDB4);label(401,92,22,"IN",9,ice,0);
+  box(433,88,10,9,rose);label(448,92,38,"+GAIN",9,ice,0);
+  box(500,88,11,9,0x065C62);
+  i=0;loop(3,line(500+i*3,96,504+i*3,88,0x64E5D6);i+=1;);
+  label(516,92,26,"CUT",9,ice,0);
+  disc(569,92,2.4,visActive && !slider14 ? teal : muted);
   h && !grabbed ? (
-    x=bound(mx,23,581); u=(x-23)/558;
-    selected ? sprintf(#visread,"%.2f s",(u-1)*waveBins*visStride/visRate) : (
+    x=bound(mx,23,581);u=(x-23)/558;
+    selected ? sprintf(#visread,"%.2f s    /    Click for spectrum",(u-1)*waveBins*visStride/visRate) : (
       f=visMinHz*exp(u*visSpan);
       f>=1000 ? sprintf(#visread,"%.2f kHz",f/1000) : sprintf(#visread,"%.0f Hz",f);
+      k=min(199,floor(200*u));t=200*u-k;
+      a=dryTrace[k]+t*(dryTrace[k+1]-dryTrace[k]);
+      b=wetTrace[k]+t*(wetTrace[k+1]-wetTrace[k]);
+      visBlend>0.02 && min(a,b)>0.1 ? (
+        sprintf(#levelDiff,"    /    %+.1f dB",abs(b-a)<0.05 ? 0 : b-a);
+        strcat(#visread,#levelDiff);
+      );
     );
-    ink(0xE6FFFD); gfx_a=0.36;
-    gfx_line(ox+x*sc,oy+102*sc,ox+x*sc,oy+194*sc,1); gfx_a=1;
-    label(464,92,110,#visread,9,ice,1);
-    label(185,92,246,selected ? "Click for spectrum" : "Click for waveform",1,pale,0.5);
+    ink(ice);gfx_a=0.62;
+    gfx_line(ox+x*sc,oy+104*sc,ox+x*sc,oy+(selected ? 194 : 181)*sc,1); gfx_a=1;
+    label(129,92,245,#visread,9,ice,0.5);
   );
 );
 
@@ -967,10 +1002,10 @@ lastw!=gfx_w || lasth!=gfx_h || sc!=lastscale ? (
   gfx_setfont(9,"Menlo",max(8,10.5*sc));
   lastscale=sc; lastw=gfx_w; lasth=gfx_h;
   gfx_setimgdim(1,-1,-1); gfx_setimgdim(2,-1,-1);
-  gfx_setimgdim(1,gfx_w,gfx_h); gfx_setimgdim(2,gfx_w,gfx_h);
+  gfx_setimgdim(1,gfx_w,gfx_h); gfx_setimgdim(2,ceil(558*sc),ceil(76*sc));
   gfx_dest=1; ink(0x040D12); gfx_rect(0,0,gfx_w,gfx_h);
   backdrop();
-  gfx_dest=-1; artkey=-1;
+  gfx_dest=-1;
 );
 !visReady ? visSetup();
 visCursor=visCount;
@@ -981,26 +1016,18 @@ visNew ? (
   visElapsed=bound((visCursor-visSeen)/visRate,0.001,0.5);
   visSeen=visCursor;
 );
-visNew && !settings && slider15<0.5 ? (
-  out_meter>0.0001 || visPeak>0 ? visAnalyse(visCursor,visElapsed) :
-    (visTop=0; memset(visTrace,0,3328););
+!settings && slider15<0.5 && (visNew || !spectrumOn) ? (
+  max(in_meter,out_meter)>0.0001 || visPeak>0 ? visAnalyse(visCursor,spectrumOn ? visElapsed : 0.5) :
+    (visPeak=0;memset(dryTrace,0,512););
 );
-visActive=now-visLast<0.22 && (slider15>=0.5 ? out_meter>0.0002 : visPeak>0.001);
+spectrumOn=!settings && slider15<0.5;
+visActive=now-visLast<0.22 && (slider15>=0.5 ? max(in_meter,out_meter)>0.0002 : visPeak>0.001);
 visActive ? visBlend=min(1,visBlend+visDt*6) : visBlend=max(0,visBlend-visDt*3);
-key=slider1+2048*(slider2+2048*(slider3+2048*(slider4+100+256*slider14)));
-!settings && slider15<0.5 && visBlend<1 && key!=artkey ? (
-  gfx_dest=2; gfx_mode=2; gfx_a=1; gfx_x=gfx_y=0; gfx_blit(1,1,0);
-  gfx_mode=0; ribbon(); gfx_dest=-1;
-  artkey=key;
-);
 gfx_mode=2; gfx_a=1; gfx_x=gfx_y=0;
 gfx_blit(1,1,0);
-!settings && slider15<0.5 && visBlend<1 ? (
-  gfx_a=1-visBlend; gfx_x=gfx_y=0; gfx_blit(2,1,0);
-);
 gfx_a=1; gfx_mode=0;
 !settings ? (
-  slider15>=0.5 ? visDrawWave() : visBlend>0 ? visDrawSpectrum();
+  slider15>=0.5 ? visDrawWave() : visDrawSpectrum();
   visControls();
 );
 
